@@ -18,7 +18,7 @@
  * workflow fails the build when the git tag and manifest disagree.
  */
 
-var VERSION = '2.10.2';
+var VERSION = '2.10.3';
 
 // Deepest ancestor chain / descendant recursion we will follow.
 var MAX_DEPTH = 20;
@@ -698,7 +698,27 @@ function buildTree(matches, opts) {
         if (wantDescendants) attachDescendants(node, task, 0, new Set());
     }
 
+    // Siblings arrive in query sort order (matches) followed by whatever
+    // attachDescendants found later, so a done subtask lands after its open
+    // siblings. Below the top level, put them back in source order; the top
+    // level keeps the query's sort.
+    for (var r = 0; r < root.children.length; r++) sortBySource(root.children[r], 0);
+
     return root;
+}
+
+// Source order for siblings in the same file. Siblings without a location, or
+// in different files, compare equal so the stable sort keeps their order.
+function compareSource(a, b) {
+    var la = itemLocation(a.item), lb = itemLocation(b.item);
+    if (!la || !lb || la.path !== lb.path) return 0;
+    return la.line - lb.line;
+}
+
+function sortBySource(node, depth) {
+    if (depth >= MAX_DEPTH) return;
+    node.children.sort(compareSource);
+    for (var i = 0; i < node.children.length; i++) sortBySource(node.children[i], depth + 1);
 }
 
 // --- DOM helpers ----------------------------------------------------

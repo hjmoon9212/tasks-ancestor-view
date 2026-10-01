@@ -80,6 +80,32 @@ test('buildTree keeps matches in the order it was given', () => {
     assert.deepEqual(labels(root), ['b', 'a']);
 });
 
+test('buildTree puts siblings back in source order below the top level', () => {
+    // Query sorted the open subtasks first; the done one only comes back via
+    // descendant expansion of the parent, which is matched last.
+    const parent = item({ description: 'parent' });
+    const design = under(parent, { description: 'design (done)' });
+    const dev = under(parent, { description: 'dev' });
+    const review = under(parent, { description: 'review' });
+    void design;
+
+    const root = buildTree(
+        [{ li: 'R', task: review }, { li: 'D', task: dev }, { li: 'P', task: parent }],
+        { descendants: true }
+    );
+
+    assert.deepEqual(labels(root.children[0]), ['design (done)', 'dev', 'review']);
+    assert.equal(root.children[0].children[1].matchedLi, 'D');
+});
+
+test('buildTree keeps siblings from different files in arrival order', () => {
+    const parent = item({ description: 'parent' });
+    const a = under(parent, { description: 'a', taskLocation: { path: 'z.md', lineNumber: 1 } });
+    const b = under(parent, { description: 'b', taskLocation: { path: 'a.md', lineNumber: 9 } });
+    const root = buildTree([{ li: 'A', task: a }, { li: 'B', task: b }], {});
+    assert.deepEqual(labels(root.children[0]), ['a', 'b']);
+});
+
 // ---------------------------------------------------------------- depth
 test('buildTree depth 0 keeps the match alone at the top level', () => {
     const project = item({ description: 'project' });
