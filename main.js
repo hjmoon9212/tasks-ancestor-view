@@ -18,7 +18,7 @@
  * workflow fails the build when the git tag and manifest disagree.
  */
 
-var VERSION = '2.10.3';
+var VERSION = '2.10.4';
 
 // Deepest ancestor chain / descendant recursion we will follow.
 var MAX_DEPTH = 20;
@@ -841,10 +841,13 @@ function ulSignature(ul) {
 }
 
 // --- Plugin ---------------------------------------------------------
+// The three components below are real ES classes. Obsidian 1.15 ships Plugin,
+// MarkdownRenderChild and PluginSettingTab as native classes, and calling a
+// native class constructor ES5-style (_super.call(this, ...)) throws
+// "Class constructor cannot be invoked without 'new'", which keeps the plugin
+// from loading at all. Methods are still attached via prototype below.
 var TasksAncestorPlugin = (function (_super) {
-    TasksAncestorPlugin.prototype = Object.create(_super.prototype);
-    TasksAncestorPlugin.prototype.constructor = TasksAncestorPlugin;
-    function TasksAncestorPlugin() { return _super.apply(this, arguments) || this; }
+    class TasksAncestorPlugin extends _super {}
 
     TasksAncestorPlugin.prototype.onload = async function () {
         var plugin = this;
@@ -930,11 +933,10 @@ var TasksAncestorPlugin = (function (_super) {
 
 // --- Render Child ---------------------------------------------------
 var AncestorRenderChild = (function (_super) {
-    AncestorRenderChild.prototype = Object.create(_super.prototype);
-    AncestorRenderChild.prototype.constructor = AncestorRenderChild;
-
-    function AncestorRenderChild(plugin, containerEl, source, ctx) {
-        var _this = _super.call(this, containerEl) || this;
+    class AncestorRenderChild extends _super {
+      constructor(plugin, containerEl, source, ctx) {
+        super(containerEl);
+        var _this = this;
         _this._plugin = plugin;
         _this._app = plugin.app;
         _this._source = source;
@@ -951,7 +953,7 @@ var AncestorRenderChild = (function (_super) {
         _this._dirty = false;
         // Where the clicked list was sitting when the mouse went down.
         _this._scrollAnchor = null;
-        return _this;
+      }
     }
 
     // Read through to the plugin every time - settings can change while the
@@ -1546,13 +1548,11 @@ var AncestorRenderChild = (function (_super) {
 
 // --- Settings tab ---------------------------------------------------
 var AncestorSettingTab = (function (_super) {
-    AncestorSettingTab.prototype = Object.create(_super.prototype);
-    AncestorSettingTab.prototype.constructor = AncestorSettingTab;
-
-    function AncestorSettingTab(app, plugin) {
-        var _this = _super.call(this, app, plugin) || this;
-        _this.plugin = plugin;
-        return _this;
+    class AncestorSettingTab extends _super {
+        constructor(app, plugin) {
+            super(app, plugin);
+            this.plugin = plugin;
+        }
     }
 
     AncestorSettingTab.prototype.display = function () {
