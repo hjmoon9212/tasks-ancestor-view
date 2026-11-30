@@ -120,3 +120,28 @@ test('trimChain leaves a short chain alone', () => {
     assert.deepEqual(trimChain(CHAIN, 10), CHAIN);
     assert.deepEqual(trimChain(['task'], 3), ['task']);
 });
+
+// ---------------------------------------------------------------- descendants tag
+test('parseDirectives reads descendants tag with or without #', () => {
+    assert.equal(parseDirectives('descendants tag #task').descendantTag, 'task');
+    assert.equal(parseDirectives('Descendants Tag #Task/Issue').descendantTag, 'task/issue');
+    assert.equal(parseDirectives('descendants tag task').descendantTag, 'task');
+    assert.equal(parseDirectives('not done').descendantTag, null);
+});
+
+test('parseDirectives consumes descendants tag and keeps the query', () => {
+    const r = parseDirectives('not done\ndescendants tag #task\nsort by due');
+    assert.equal(r.query, 'not done\nsort by due');
+    assert.deepEqual(r.errors, []);
+});
+
+test('parseDirectives reports a bad descendants line', () => {
+    assert.equal(parseDirectives('descendants tag').errors.length, 1);
+    assert.equal(parseDirectives('descendants tag #a #b').errors.length, 1);
+    assert.equal(parseDirectives('descendants only').errors.length, 1);
+    assert.equal(parseDirectives('descendants only').query, '');
+});
+
+test('parseDirectives: descendants tag all means every descendant', () => {
+    assert.equal(parseDirectives('descendants tag all').descendantTag, '');
+});

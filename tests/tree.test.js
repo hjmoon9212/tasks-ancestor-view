@@ -10,7 +10,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { buildTree, childList } = require('../main.js')._internals;
+const { buildTree, childList, hasTag } = require('../main.js')._internals;
 
 // ---------------------------------------------------------------- helpers
 let line = 0;
@@ -185,4 +185,56 @@ test('childList reads every shape Tasks has shipped', () => {
     assert.deepEqual(childList(new Map([['a', one], ['b', two]])), [one, two]);
     assert.deepEqual(childList({ a: one, b: two }), [one, two]);
     assert.deepEqual(childList(null), []);
+});
+
+// ---------------------------------------------------------------- descendant tag filter
+test('hasTag matches the tag and its sub-tags, case-insensitively', () => {
+    assert.equal(hasTag({ tags: ['#task'] }, 'task'), true);
+    assert.equal(hasTag({ tags: ['#Task/Issue'] }, 'task'), true);
+    assert.equal(hasTag({ tags: ['#tasks'] }, 'task'), false);
+    assert.equal(hasTag({ tags: [] }, 'task'), false);
+    // Plain ListItem: no .tags, read the text.
+    assert.equal(hasTag({ description: 'note #task/Doc here' }, 'task'), true);
+    assert.equal(hasTag({ description: 'just a note' }, 'task'), false);
+});
+
+test('buildTree with descendantTag keeps only tagged descendants', () => {
+    const leaf = item({ description: 'leaf' });
+    under(leaf, { description: 'tagged', tags: ['#task/Issue'] });
+    under(leaf, { description: 'note', tags: [] });
+    under(leaf, { description: 'plain line' });
+
+    const root = buildTree([{ li: 'A', task: leaf }], { descendants: true, descendantTag: 'task' });
+    assert.deepEqual(labels(root.children[0]), ['tagged']);
+});
+
+test('buildTree with descendantTag keeps the untagged path to a tagged row', () => {
+    const leaf = item({ description: 'leaf' });
+    const group = under(leaf, { description: 'group', tags: [] });
+    under(group, { description: 'deep', tags: ['#task'] });
+    under(group, { description: 'memo', tags: [] });
+
+    const root = buildTree([{ li: 'A', task: leaf }], { descendants: true, descendantTag: 'task' });
+    const g = root.children[0].children;
+    assert.deepEqual(g.map((n) => n.item.description), ['group']);
+    assert.deepEqual(labels(g[0]), ['deep']);
+});
+
+test('buildTree with descendantTag never drops an untagged match', () => {
+    const leaf = item({ description: 'leaf' });
+    const sub = under(leaf, { description: 'sub', tags: [] });
+
+    const root = buildTree(
+        [{ li: 'A', task: leaf }, { li: 'B', task: sub }],
+        { descendants: true, descendantTag: 'task' }
+    );
+    assert.deepEqual(labels(root.children[0]), ['sub']);
+    assert.equal(root.children[0].children[0].matchedLi, 'B');
+});
+
+test('buildTree ignores descendantTag when descendants are off', () => {
+    const leaf = item({ description: 'leaf' });
+    under(leaf, { description: 'tagged', tags: ['#task'] });
+    const root = buildTree([{ li: 'A', task: leaf }], { descendantTag: 'task' });
+    assert.deepEqual(labels(root.children[0]), []);
 });

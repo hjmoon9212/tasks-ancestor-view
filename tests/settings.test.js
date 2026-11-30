@@ -56,7 +56,7 @@ test('mergeSettings does not mutate or alias the defaults', () => {
 test('mergeSettings keeps saved values', () => {
     const saved = {
         debounceMs: 800, showDescendants: false, clickToOpen: false,
-        openInOtherSplit: false, debug: true,
+        openInOtherSplit: false, debug: true, descendantTag: "",
     };
     assert.deepEqual(mergeSettings(saved), saved);
 });
@@ -93,4 +93,20 @@ test('mergeSettings repairs a corrupt debounce', () => {
 test('mergeSettings carries unknown keys through untouched', () => {
     // Downgrading should not wipe a newer version's settings out of data.json.
     assert.equal(mergeSettings({ futureOption: 'x' }).futureOption, 'x');
+});
+
+// ---------------------------------------------------------------- descendantTag (2.11.0)
+test('mergeSettings defaults descendantTag to task', () => {
+    assert.equal(mergeSettings({}).descendantTag, 'task');
+    assert.equal(mergeSettings({ descendantTag: null }).descendantTag, 'task');
+    assert.equal(mergeSettings({ descendantTag: 3 }).descendantTag, 'task');
+});
+
+test('mergeSettings keeps an explicit empty descendantTag (= all)', () => {
+    assert.equal(mergeSettings({ descendantTag: '' }).descendantTag, '');
+});
+
+test('mergeSettings normalizes a typed descendantTag', () => {
+    assert.equal(mergeSettings({ descendantTag: ' #Task/Issue ' }).descendantTag, 'task/issue');
+    assert.equal(mergeSettings({ descendantTag: '#a #b' }).descendantTag, '');
 });

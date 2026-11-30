@@ -18,7 +18,7 @@
  * workflow fails the build when the git tag and manifest disagree.
  */
 
-var VERSION = '2.10.4';
+var VERSION = '2.11.0';
 
 // Deepest ancestor chain / descendant recursion we will follow.
 var MAX_DEPTH = 20;
@@ -32,9 +32,13 @@ var DEFAULT_SETTINGS = {
     // Tasks re-renders in bursts; we wait for the burst to settle before
     // rebuilding the tree. Too low rebuilds mid-render, too high visibly lags.
     debounceMs: 400,
-    // Expand what lives *under* a matched task too (plain checkboxes and list
-    // items that are not #task). Off = ancestor chain only.
+    // Expand what lives *under* a matched task too (sub-tasks and plain list
+    // items, filtered by descendantTag). Off = ancestor chain only.
     showDescendants: true,
+    // Of those descendants, expand only rows carrying this tag (or a sub-tag:
+    // 'task' also keeps #task/Issue), plus the untagged rows on the way to
+    // one. Lower-case, no '#'. '' = every descendant.
+    descendantTag: 'task',
     // Clicking an ancestor's label opens its source line.
     clickToOpen: true,
     // When that click has to open a NEW tab and the workspace is split, put
@@ -313,14 +317,17 @@ function findOtherGroup(leaves, hostLeaf, root) {
 // Split a code block's body into the directives this plugin owns and the
 // query that goes to Tasks untouched.
 //
-// Returns { query, depth, showDescendants, errors }
+// Returns { query, depth, showDescendants, descendantTag, errors }
 //   depth            max ancestor levels above a match; null = unlimited
 //   showDescendants  true / false, or null to follow the setting
+//   descendantTag    lower-case tag without '#' (e.g. 'task'); only
+//                    descendants carrying it (or a sub-tag) are expanded.
+//                    '' = every descendant, null = follow the setting
 //
 // Only lines we actually recognise are consumed. Anything else is Tasks' DSL
 // and must reach it verbatim - guessing here would silently drop a filter.
 function parseDirectives(source) {
-    var out = { query: '', depth: null, showDescendants: null, errors: [] };
+    var out = { query: '', depth: null, showDescendants: null, descendantTag: null, errors: [] };
     var kept = [];
     var lines = (source || '').split('\n');
 
@@ -345,10 +352,23 @@ function parseDirectives(source) {
             continue;
         }
 
+        var t = /^descendants[ ]+tag(?:[ ]+(.*))?$/.exec(line);
+        if (t) {
+            var tag = normalizeTag(t[1]);
+            if (tag === 'all') out.descendantTag = '';
+            else if (tag) out.descendantTag = tag;
+            else out.errors.push('descendants tag 뒤에는 태그 하나(또는 all)가 와야 합니다: "' + raw.trim() + '" (예: descendants tag #task)');
+            continue;
+        }
+
         // Starts like ours but is not one of ours - say so instead of handing
         // Tasks a line it will reject with a less useful message.
         if (/^ancestors\b/.test(line)) {
             out.errors.push('알 수 없는 지시어: "' + raw.trim() + '" (사용법: ancestors depth N)');
+            continue;
+        }
+        if (/^descendants\b/.test(line)) {
+            out.errors.push('알 수 없는 지시어: "' + raw.trim() + '" (사용법: descendants tag #태그)');
             continue;
         }
 
@@ -366,6 +386,13 @@ function trimChain(chain, depth) {
     var keep = depth + 1;
     return chain.length > keep ? chain.slice(chain.length - keep) : chain;
 }
+// '#Task/Issue ' -> 'task/issue'. Anything that is not a single tag -> ''.
+function normalizeTag(value) {
+    if (typeof value !== 'string') return '';
+    var tag = value.trim().replace(/^#/, '').toLowerCase();
+    return /^[^\s#]+$/.test(tag) ? tag : '';
+}
+
 // Keep the debounce usable. data.json is hand-editable and a stray value
 // (0, "", "abc") would either spin or freeze the view.
 function clampDebounce(value, fallback) {
@@ -380,6 +407,9 @@ function mergeSettings(saved) {
     var s = Object.assign({}, DEFAULT_SETTINGS, saved || {});
     s.debounceMs = clampDebounce(s.debounceMs, DEFAULT_SETTINGS.debounceMs);
     s.showDescendants = s.showDescendants !== false;
+    // A saved '' means "all" on purpose; only a non-string falls back.
+    s.descendantTag = typeof s.descendantTag === 'string'
+        ? normalizeTag(s.descendantTag) : DEFAULT_SETTINGS.descendantTag;
     s.clickToOpen = s.clickToOpen !== false;
     s.openInOtherSplit = s.openInOtherSplit !== false;
     s.debug = !!s.debug;
@@ -643,10 +673,43 @@ function childList(ch) {
     return kids;
 }
 
+// Does the item carry `tag` (lower-case, no '#') or one of its sub-tags?
+// '#task' matches '#task' and '#task/Issue', not '#tasks'. Tags are
+// case-insensitive in Obsidian. Task objects carry .tags; a plain ListItem
+// does not, so fall back to scanning its text.
+function hasTag(item, tag) {
+    if (!item || !tag) return false;
+    var tags = Array.isArray(item.tags) ? item.tags
+        : ((item.description || item.originalMarkdown || '').match(/#[^\s#]+/g) || []);
+    for (var i = 0; i < tags.length; i++) {
+        var t = String(tags[i]).toLowerCase().replace(/^#/, '');
+        if (t === tag || t.indexOf(tag + '/') === 0) return true;
+    }
+    return false;
+}
+
+// Is anything at or below `item` worth showing under the tag filter?
+function subtreeHasTag(item, tag, depth, seen) {
+    if (!item || depth >= MAX_DEPTH) return false;
+    if (hasTag(item, tag)) return true;
+    var key = itemKey(item);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    var kids = childList(item.children);
+    for (var i = 0; i < kids.length; i++) {
+        if (subtreeHasTag(kids[i], tag, depth + 1, seen)) return true;
+    }
+    return false;
+}
+
 // Attach what lives under a matched task - plain checkboxes (without the
 // global filter) and plain list items. itemKey-based merging means a
 // descendant that is itself a matched leaf collapses onto its existing node.
-function attachDescendants(parentNode, item, depth, seen) {
+//
+// With a tag, only tagged descendants are attached, plus the untagged rows
+// on the way to one (same idea as ancestors: context for where it sits).
+// Nodes are only created for kept items, so a matched leaf is never pruned.
+function attachDescendants(parentNode, item, depth, seen, tag) {
     if (!item || depth >= MAX_DEPTH) return;
     if (!item.children) return;
 
@@ -658,7 +721,8 @@ function attachDescendants(parentNode, item, depth, seen) {
 
     var kids = childList(item.children);
     for (var i = 0; i < kids.length; i++) {
-        attachDescendants(childFor(parentNode, kids[i]), kids[i], depth + 1, seen);
+        if (tag && !subtreeHasTag(kids[i], tag, depth + 1, new Set())) continue;
+        attachDescendants(childFor(parentNode, kids[i]), kids[i], depth + 1, seen, tag);
     }
 }
 
@@ -668,12 +732,15 @@ function attachDescendants(parentNode, item, depth, seen) {
 // matches are {li, task}; li is carried through untouched. Options:
 //   depth        max ancestor levels above a match; null = unlimited
 //   descendants  also expand what lives under a matched task
+//   descendantTag  with descendants: keep only rows tagged with it (see
+//                  attachDescendants); null = all
 //
 // Returns a virtual root node { item:null, children:[], matchedLi:null }; each
 // child is { item:ListItem|Task, children:[], matchedLi:li|null }.
 function buildTree(matches, opts) {
     var depth = opts && opts.depth != null ? opts.depth : null;
     var wantDescendants = !!(opts && opts.descendants);
+    var descendantTag = (opts && opts.descendantTag) || null;
     var root = newNode(null);
 
     for (var i = 0; i < matches.length; i++) {
@@ -695,7 +762,7 @@ function buildTree(matches, opts) {
         // The leaf node corresponds to the matching task.
         node.matchedLi = matches[i].li;
 
-        if (wantDescendants) attachDescendants(node, task, 0, new Set());
+        if (wantDescendants) attachDescendants(node, task, 0, new Set(), descendantTag);
     }
 
     // Siblings arrive in query sort order (matches) followed by whatever
@@ -943,7 +1010,7 @@ var AncestorRenderChild = (function (_super) {
         _this._ctx = ctx;
         // Replaced in onload(); the default keeps a child that bailed early
         // (no Tasks plugin) from throwing if anything reaches for it.
-        _this._directives = { query: source, depth: null, showDescendants: null, errors: [] };
+        _this._directives = { query: source, depth: null, showDescendants: null, descendantTag: null, errors: [] };
         _this._observer = null;
         _this._timeout = null;
         _this._processing = false;
@@ -966,6 +1033,12 @@ var AncestorRenderChild = (function (_super) {
     AncestorRenderChild.prototype._wantsDescendants = function () {
         var d = this._directives.showDescendants;
         return d === null || d === undefined ? this._settings().showDescendants : d;
+    };
+
+    /** Same precedence for the descendant tag; '' (all) is a real answer. */
+    AncestorRenderChild.prototype._descendantTag = function () {
+        var d = this._directives.descendantTag;
+        return d === null || d === undefined ? this._settings().descendantTag : d;
     };
 
     /** Settings changed - rebuild now instead of waiting for a Tasks re-render. */
@@ -1161,7 +1234,8 @@ var AncestorRenderChild = (function (_super) {
         }
         var root = buildTree(matches, {
             depth: this._directives.depth,
-            descendants: this._wantsDescendants()
+            descendants: this._wantsDescendants(),
+            descendantTag: this._descendantTag()
         });
 
         // 5) Detach all children from the UL (elements stay alive).
@@ -1564,7 +1638,7 @@ var AncestorSettingTab = (function (_super) {
         new obsidian.Setting(el)
             .setName('하위 항목도 함께 표시')
             .setDesc(
-                '매칭된 태스크 아래에 달린 하위 항목(#task가 아닌 체크박스·일반 목록)까지 ' +
+                '매칭된 태스크 아래에 달린 하위 항목까지 ' +
                 '트리에 펼칩니다. 끄면 조상 체인만 남습니다. ' +
                 '블록 안에 hide descendants / show descendants 를 쓰면 그 블록에서는 그쪽이 우선합니다.'
             )
@@ -1573,6 +1647,22 @@ var AncestorSettingTab = (function (_super) {
                     s.showDescendants = v;
                     await plugin.saveSettings();
                 });
+            });
+
+        new obsidian.Setting(el)
+            .setName('하위 항목 태그')
+            .setDesc(
+                '하위 항목 중 이 태그(하위 태그 포함: task → #task/Issue)가 붙은 줄만 펼칩니다. ' +
+                '태그 없는 중간 줄은 그 아래에 태그 달린 줄이 있을 때만 남습니다. ' +
+                '비우면 모든 하위 항목을 펼칩니다. ' +
+                '블록 안에 descendants tag #태그 / descendants tag all 을 쓰면 그 블록에서는 그쪽이 우선합니다.'
+            )
+            .addText(function (t) {
+                t.setPlaceholder('비우면 전부').setValue(s.descendantTag ? '#' + s.descendantTag : '')
+                    .onChange(async function (v) {
+                        s.descendantTag = normalizeTag(v);
+                        await plugin.saveSettings();
+                    });
             });
 
         new obsidian.Setting(el)
@@ -1667,6 +1757,8 @@ exports._internals = {
     buildIndex: buildIndex,
     matchItems: matchItems,
     buildTree: buildTree,
+    hasTag: hasTag,
+    normalizeTag: normalizeTag,
     childList: childList,
     findHostLeaf: findHostLeaf,
     findScroller: findScroller,
