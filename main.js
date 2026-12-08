@@ -18,7 +18,7 @@
  * workflow fails the build when the git tag and manifest disagree.
  */
 
-var VERSION = '2.11.0';
+var VERSION = '2.11.1';
 
 // Deepest ancestor chain / descendant recursion we will follow.
 var MAX_DEPTH = 20;
@@ -1540,6 +1540,82 @@ var AncestorRenderChild = (function (_super) {
     };
 
     /**
+     * Centre `line` (0-based) in the leaf's markdown view. Source/live preview:
+     * cursor on the line + CodeMirror's centred scrollIntoView. Reading view:
+     * eState scroll (line at the top) then back up by half the viewport.
+     *
+     * Obsidian applies its own eState scroll (line at the top) asynchronously
+     * and, depending on the view, more than once after openFile resolves. So
+     * re-centre a few times over ~0.8s, and stop as soon as the user scrolls,
+     * clicks or types in that view. Each pass is idempotent.
+     */
+    AncestorRenderChild.prototype._scrollToLine = function (leaf, line) {
+        if (!leaf || typeof line !== 'number' || line < 0) return;
+        var self = this;
+        var stopped = false;
+        var stop = function () { stopped = true; };
+        var watched = leaf.view && leaf.view.containerEl;
+        var events = ['wheel', 'touchmove', 'keydown', 'mousedown'];
+        if (watched) {
+            for (var i = 0; i < events.length; i++) watched.addEventListener(events[i], stop, true);
+        }
+
+        var scrollerOf = function (view, mode) {
+            if (mode === 'source') {
+                return view.editor && view.editor.cm && view.editor.cm.scrollDOM;
+            }
+            // Reading view: previewMode.containerEl is the .markdown-reading-view
+            // wrapper, which never scrolls (scrollTop stays 0). The scroller is
+            // the .markdown-preview-view inside it (renderer.previewEl).
+            var pm = view.previewMode;
+            if (!pm) return null;
+            var el = (pm.renderer && pm.renderer.previewEl) ||
+                (pm.containerEl && pm.containerEl.querySelector &&
+                    pm.containerEl.querySelector('.markdown-preview-view')) ||
+                pm.containerEl;
+            return el || null;
+        };
+
+        var apply = function (why) {
+            if (stopped || self._unloaded) return;
+            var view = leaf.view;
+            if (!view || !view.file) return;
+            try {
+                var mode = typeof view.getMode === 'function' ? view.getMode() : null;
+                var sc = scrollerOf(view, mode);
+                var before = sc ? Math.round(sc.scrollTop) : '?';
+                if (mode === 'source' && view.editor) {
+                    var pos = { line: Math.min(line, view.editor.lastLine()), ch: 0 };
+                    view.editor.setCursor(pos);
+                    view.editor.scrollIntoView({ from: pos, to: pos }, true);
+                } else if (typeof view.setEphemeralState === 'function') {
+                    view.setEphemeralState({ line: line });
+                    if (sc && sc.clientHeight) {
+                        sc.scrollTop = Math.max(0, sc.scrollTop - Math.round(sc.clientHeight / 2) + 24);
+                    }
+                }
+                log('centre line ' + line + ' [' + (mode || '?') + ', ' + why + '] scrollTop ' +
+                    before + ' -> ' + (sc ? Math.round(sc.scrollTop) : '?') +
+                    ' (h=' + (sc ? sc.clientHeight : '?') + ')');
+            } catch (e) {
+                console.error('Tasks Ancestor View v' + VERSION + ': scroll to line failed', e);
+            }
+        };
+
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(function () { apply('frame'); });
+        }
+        var delays = [120, 300, 550, 800];
+        for (var d = 0; d < delays.length; d++) {
+            (function (ms) { setTimeout(function () { apply(ms + 'ms'); }, ms); })(delays[d]);
+        }
+        setTimeout(function () {
+            if (!watched) return;
+            for (var j = 0; j < events.length; j++) watched.removeEventListener(events[j], stop, true);
+        }, 900);
+    };
+
+    /**
      * Open the ancestor item's source line.
      *
      * @param newTab true for a middle click; otherwise ctrl/cmd decides (same
@@ -1606,6 +1682,10 @@ var AncestorRenderChild = (function (_super) {
             await app.workspace.revealLeaf(leaf);
             app.workspace.setActiveLeaf(leaf, { focus: true });
         }
+
+        // eState puts the line at the very top of the view, with none of the
+        // text above it visible. Re-scroll so it sits in the middle.
+        this._scrollToLine(leaf, line);
 
         var anchor = this._scrollAnchor;
         this._scrollAnchor = null;
